@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Maquette viewer</title>
+<style>
+  :root { --ink:#22211f; --soft:#6f6b64; --panel:rgba(255,255,255,.78); --line:rgba(0,0,0,.12);
+          --bg1:#f4f2ee; --bg2:#d9d5cd; }
+  body.dark { --ink:#eeeae2; --soft:#a8a399; --panel:rgba(30,29,27,.72); --line:rgba(255,255,255,.16);
+          --bg1:#3a3835; --bg2:#141413; }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { font:15px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; color:var(--ink);
+         background:radial-gradient(ellipse at 50% 38%, var(--bg1), var(--bg2)); overflow:hidden;
+         -webkit-user-select:none; user-select:none; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:grab; }
+  canvas:active { cursor:grabbing; }
+  header { position:fixed; left:0; top:0; padding:18px 22px; pointer-events:none; }
+  #back { pointer-events:auto; display:inline-block; margin-bottom:8px; color:var(--soft); font-size:13px;
+          text-decoration:none; }
+  #back:hover { color:var(--ink); }
+  h1 { margin:0; font-weight:400; font-size:24px; letter-spacing:.02em; }
+  header p { margin:2px 0 0; color:var(--soft); font-size:13px; }
+  #panel { position:fixed; left:50%; bottom:max(14px, env(safe-area-inset-bottom)); transform:translateX(-50%);
+           width:min(560px, calc(100% - 20px)); padding:10px 14px 12px; border-radius:14px;
+           background:var(--panel); border:1px solid var(--line); backdrop-filter:blur(8px); }
+  .row { display:flex; align-items:center; gap:10px; }
+  .row + .row { margin-top:6px; }
+  label { flex:0 0 78px; color:var(--soft); font-size:13px; }
+  input[type=range] { flex:1; min-width:0; height:28px; accent-color:#8a6a3c; }
+  .buttons { justify-content:space-between; margin-top:8px !important; }
+  button { font:inherit; font-size:13px; color:var(--ink); background:transparent; border:1px solid var(--line);
+           border-radius:999px; padding:7px 13px; cursor:pointer; }
+  button:hover, button.on { background:var(--line); }
+  #msg { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; text-align:center;
+         padding:30px; color:var(--soft); pointer-events:none; white-space:pre-line; }
+  #hint { text-align:center; color:var(--soft); font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body class="dark">
+<canvas id="c"></canvas>
+<header><a id="back" href="index.html">&larr; All maquettes</a><h1 id="title">&nbsp;</h1><p id="sub"></p></header>
+<div id="msg">Loading…</div>
+<div id="panel">
+  <div class="row"><label for="az">Light from</label><input id="az" type="range" min="0" max="360" value="40"></div>
+  <div class="row"><label for="el">Light height</label><input id="el" type="range" min="5" max="85" value="48"></div>
+  <div class="row"><label for="br">Brightness</label><input id="br" type="range" min="0" max="100" value="50"></div>
+  <div class="row buttons">
+    <button id="spin">Turn slowly</button>
+    <button id="bg">Light room</button>
+    <button id="reset">Reset view</button>
+  </div>
+  <div id="hint">Drag to turn · pinch or scroll to zoom · two fingers or right-drag to move</div>
+</div>
+
+<script>
+  // Opened by double-click? Browsers will not load the 3D files that way.
+  if (location.protocol === 'file:') {
+    document.getElementById('msg').textContent =
+      'Please open this with "Open gallery.bat"\n(in the gallery folder) rather than by double-clicking this file.';
+    document.getElementById('panel').style.display = 'none';
+  }
+</script>
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.min.js" } }</script>
+<script src="pieces.js"></script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/three/controls/OrbitControls.js';
+import { GLTFLoader } from './vendor/three/loaders/GLTFLoader.js';
+import { RoomEnvironment } from './vendor/three/environments/RoomEnvironment.js';
+
+const $ = id => document.getElementById(id);
+const id = new URLSearchParams(location.search).get('piece') || PIECES[0].id;
+const piece = PIECES.find(p => p.id === id) || PIECES[0];
+$('title').textContent = piece.title;
+$('sub').textContent = (piece.note || '') + (piece.cm ? ' · about ' + piece.cm + ' cm high' : '');
+document.title = piece.title + ' · maquette';
+
+const canvas = $('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.NeutralToneMapping;       // keeps the scan's colours true
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;   // soft all-round light
+
+const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 100);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.autoRotateSpeed = 1.2;
+controls.maxPolarAngle = Math.PI * 0.52;                 // don't go under the floor
+
+const sun = new THREE.DirectionalLight(0xfff4e6, 2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.002;
+scene.add(sun, sun.target);
+
+const floor = new THREE.Mesh(new THREE.CircleGeometry(1, 48), new THREE.ShadowMaterial({ opacity: 0.28 }));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+let size = 1, centre = new THREE.Vector3(), dirty = true;
+const redraw = () => { dirty = true; };
+
+function setLight() {
+  const az = $('az').value * Math.PI / 180, el = $('el').value * Math.PI / 180, b = $('br').value / 100;
+  sun.position.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el))
+     .multiplyScalar(size * 3).add(centre);
+  sun.target.position.copy(centre);
+  sun.intensity = 0.2 + b * 3.6;
+  scene.environmentIntensity = 0.2 + b * 0.8;
+  redraw();
+}
+
+function frame() {
+  camera.position.set(size * 1.4, centre.y + size * 0.4, size * 3.0);
+  controls.target.copy(centre);
+  controls.minDistance = size * 0.35;
+  controls.maxDistance = size * 6;
+  controls.update();
+  redraw();
+}
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.fov = w < h ? 44 : 32;                          // phones held upright need a wider view
+  const lift = Math.min($('panel').offsetHeight * 0.55, h * 0.2);
+  camera.setViewOffset(w, h, 0, lift, w, h);             // sit the piece above the control panel
+  camera.updateProjectionMatrix();
+  redraw();
+}
+
+new GLTFLoader().load(piece.file, gltf => {
+  const model = gltf.scene;
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = o.receiveShadow = true;
+    for (const k of ['map', 'normalMap', 'roughnessMap', 'aoMap']) if (o.material[k]) o.material[k].anisotropy = maxAniso;
+  });
+  scene.add(model);
+  const box = new THREE.Box3().setFromObject(model);
+  const s = box.getSize(new THREE.Vector3());
+  size = Math.max(s.x, s.y, s.z);
+  centre.set(0, box.min.y + s.y * 0.5, 0);
+  floor.position.y = box.min.y;
+  floor.scale.setScalar(size * 3);
+  const sc = sun.shadow.camera;
+  sc.left = sc.bottom = -size * 1.5; sc.right = sc.top = size * 1.5; sc.near = size * 0.5; sc.far = size * 7;
+  sc.updateProjectionMatrix();
+  $('msg').style.display = 'none';
+  setLight(); frame();
+  window.viewerReady = true;
+}, e => { if (e.total) $('msg').textContent = 'Loading… ' + Math.round(100 * e.loaded / e.total) + '%'; },
+   err => { $('msg').textContent = 'Sorry, this piece could not be loaded.'; console.error(err); });
+
+for (const k of ['az', 'el', 'br']) $(k).addEventListener('input', setLight);
+$('spin').onclick = e => { controls.autoRotate = !controls.autoRotate; e.target.classList.toggle('on', controls.autoRotate); };
+$('bg').onclick = e => { const d = document.body.classList.toggle('dark'); e.target.textContent = d ? 'Light room' : 'Dark room'; };
+$('reset').onclick = () => { $('az').value = 40; $('el').value = 48; $('br').value = 50; setLight(); frame(); };
+controls.addEventListener('change', redraw);
+window.addEventListener('resize', resize);
+resize();
+
+// Only draw when something changed: kind to a slow laptop and a phone battery.
+renderer.setAnimationLoop(() => {
+  if (controls.autoRotate || dirty || controls.enableDamping) {
+    const moved = controls.update();
+    if (moved || dirty) { dirty = false; renderer.render(scene, camera); }
+  }
+});
+</script>
+</body>
+</html>

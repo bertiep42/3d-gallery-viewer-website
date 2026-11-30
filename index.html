@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maquettes</title>
+<style>
+  :root { --ink:#22211f; --soft:#6f6b64; --line:rgba(0,0,0,.10); }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; color:var(--ink);
+         background:#efede8; }
+  header { padding:42px 28px 8px; max-width:1180px; margin:0 auto; }
+  h1 { margin:0; font-weight:400; font-size:30px; letter-spacing:.02em; }
+  header p { margin:6px 0 0; color:var(--soft); }
+  main { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:22px;
+         padding:24px 28px 60px; max-width:1180px; margin:0 auto; }
+  a.card { display:block; text-decoration:none; color:inherit; }
+  .pic { aspect-ratio:1; border-radius:6px; overflow:hidden;
+         background:radial-gradient(ellipse at 50% 40%, #f7f5f1, #dcd8d0); border:1px solid var(--line);
+         display:flex; align-items:center; justify-content:center; }
+  .pic img { width:100%; height:100%; object-fit:contain; transition:transform .35s ease; }
+  a.card:hover .pic img, a.card:focus-visible .pic img { transform:scale(1.06); }
+  a.card:focus-visible .pic { outline:2px solid #8a6a3c; outline-offset:3px; }
+  .name { margin-top:10px; font-size:16px; }
+  .meta { color:var(--soft); font-size:13px; }
+  @media (max-width:520px) { main { grid-template-columns:repeat(2, 1fr); gap:14px; padding:16px; } header { padding:26px 16px 4px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Maquettes</h1>
+  <p>Choose a piece to turn it, zoom in and move the light.</p>
+</header>
+<main id="grid"></main>
+<script src="pieces.js"></script>
+<script>
+  const grid = document.getElementById('grid');
+  for (const p of PIECES) {
+    const a = document.createElement('a');
+    a.className = 'card';
+    a.href = 'viewer.html?piece=' + encodeURIComponent(p.id);
+    const pic = document.createElement('div'); pic.className = 'pic';
+    const img = document.createElement('img'); img.alt = p.title; img.src = p.thumb;
+    pic.append(img);
+    const name = document.createElement('div'); name.className = 'name'; name.textContent = p.title;
+    const meta = document.createElement('div'); meta.className = 'meta';
+    meta.textContent = p.cm ? 'about ' + p.cm + ' cm high' : '';
+    a.append(pic, name, meta);
+    grid.append(a);
+  }
+</script>
+</body>
+</html>
