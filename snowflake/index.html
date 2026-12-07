@@ -74,6 +74,11 @@
   #learn td,#learn th{border-bottom:1px solid var(--line);padding:4px 10px 4px 0;text-align:left;color:#c9d7ec}
   #learn svg{display:block;margin:8px 0}
 
+  #shot{position:fixed;inset:0;background:rgba(2,6,14,.85);z-index:20;display:grid;place-items:center;padding:20px}
+  #shot[hidden]{display:none}
+  #shot>div{text-align:center;max-width:min(90vw,800px)}
+  #shot img{max-width:100%;max-height:75vh;border-radius:10px;border:1px solid var(--line)}
+  #shot p{color:var(--soft)}
   @media (max-width:860px){
     #app{grid-template-columns:1fr;grid-template-rows:62vh auto;height:auto}
     #stage{height:62vh}
@@ -243,6 +248,7 @@
   </aside>
 </div>
 
+<div id="shot" hidden><div><img id="shotImg" alt="Snapshot of your snowflake"><p>Right-click or long-press the image to save it.</p><button id="shotClose">Close</button></div></div>
 <div id="learn" aria-hidden="true">
   <button class="close" id="learnClose">✕ Close</button>
   <h2>How a snowflake builds itself</h2>
@@ -831,8 +837,9 @@ $('play').addEventListener('click', () => {
 });
 $('restart').addEventListener('click', () => { sim.reset(); running = true; });
 $('save').addEventListener('click', () => {
-  canvas.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'snowflake.png'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); });
+  $('shotImg').src = canvas.toDataURL('image/png'); $('shot').hidden = false;
 });
+$('shotClose').addEventListener('click', () => $('shot').hidden = true);
 $('learnBtn').addEventListener('click', () => { $('learn').classList.add('open'); $('learn').setAttribute('aria-hidden', 'false'); });
 $('learnClose').addEventListener('click', () => { $('learn').classList.remove('open'); $('learn').setAttribute('aria-hidden', 'true'); });
 
