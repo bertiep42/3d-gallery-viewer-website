@@ -255,6 +255,38 @@
       </div>
     </details>
 
+    <details id="dStl">
+      <summary>Export for 3D printing <em>STL file</em></summary>
+      <div class="inner">
+        <div class="ctl">
+          <label>Printed width <span class="v" id="stlSizeV"></span></label>
+          <input type="range" id="stlSize" min="30" max="200" step="5">
+        </div>
+        <div class="ctl" id="stlThickRow">
+          <label>Thickness <span class="v" id="stlThickV"></span></label>
+          <input type="range" id="stlThick" min="0.6" max="6" step="0.1">
+          <small>Flat flakes are printed as a plate of this thickness.</small>
+        </div>
+        <div class="ctl" id="stlRidgeRow">
+          <label>Raised spine <span class="v" id="stlRidgeV"></span></label>
+          <input type="range" id="stlRidge" min="0" max="2" step="0.25">
+          <small>Makes the oldest ice (the centre and arm spines) thicker, like the ridges on a real snowflake.</small>
+        </div>
+        <div class="ctl">
+          <label for="stlThicken">Thicken fine branches</label>
+          <select id="stlThicken">
+            <option value="auto">Automatic (about 0.8 mm minimum)</option>
+            <option value="0">Off: exact crystal</option>
+            <option value="1">1 cell</option><option value="2">2 cells</option>
+            <option value="3">3 cells</option><option value="4">4 cells</option>
+          </select>
+          <small>The finest branch tips are one cell wide, which is often thinner than a printer nozzle.</small>
+        </div>
+        <button id="stlBtn" class="primary" style="width:100%">⤓ Download STL</button>
+        <p class="note" id="stlInfo">Pause or wait for the crystal to finish, then download. The file opens in any slicer (Cura, PrusaSlicer, Bambu Studio).</p>
+      </div>
+    </details>
+
     <details id="dDisp">
       <summary>Display &amp; resolution</summary>
       <div class="inner">
@@ -418,6 +450,7 @@ const P = {
   kappa: 0, noise: 0, weather: 'steady', amp: 0.6,
   k: 5, pref: 0.7, temp: -15, logRatio: Math.log10(0.2), autorot: true,
   scheme: 'ice', vapour: true, R2: 150, R3: 24,
+  stlSize: 80, stlThick: 2, stlRidge: 0.5, stlThicken: 'auto',
   mode: 'snow', sea: 15, latent: 80, cool: 0.00002,
 };
 const TM = 45.8; // ice-nine melting point, °C
@@ -847,6 +880,159 @@ function render() {
   view.dirty = false;
 }
 
+
+/* ------------------------------------------------------------------ STL export */
+/* Each ice cell becomes a prism (hexagonal or square). A flat flake is a height field of prisms on z = 0, with
+   heights in whole steps and side walls split at every step, so every edge is shared by exactly two faces
+   (watertight). 3D crystals are exported voxel by voxel. */
+function buildMesh() {
+  const L = sim.L, { inside, offs, vec, n, total } = L, fr = sim.fr, age = sim.age, st = Math.max(1, sim.step);
+  const dirs = [];
+  for (let k = 0; k < n; k++) if (vec[3 * k + 2] === 0) dirs.push({ k, a: Math.atan2(vec[3 * k + 1], vec[3 * k]) });
+  dirs.sort((p, q) => p.a - q.a);
+  const m = dirs.length, half = Math.PI / m, rad = 0.5 / Math.cos(half);
+  const vk = []; for (let k = 0; k < n; k++) if (vec[3 * k + 2] !== 0) vk.push({ k, up: vec[3 * k + 2] > 0 });
+  const tmp = [0, 0, 0];
+  const extentOf = S => { let e = 0; for (const i of inside) if (S[i]) { L.pos(i, tmp); e = Math.max(e, Math.hypot(tmp[0], tmp[1])); } return e + rad; };
+
+  // solid set (+ optional thickening of fine branches, 2D only)
+  const solid = Uint8Array.from(fr);
+  let sc = (P.stlSize / 2) / extentOf(solid), grow = 0;
+  if (L.dim === 2) {
+    grow = P.stlThicken === 'auto' ? clamp(Math.ceil((0.8 / sc - 1) / 2), 0, 4) : +P.stlThicken;
+    for (let g = 0; g < grow; g++) {
+      const add = [];
+      for (const i of inside) if (!solid[i]) for (let k = 0; k < n; k++) if (solid[i + offs[k]]) { add.push(i); break; }
+      for (const i of add) solid[i] = 1;
+    }
+    sc = (P.stlSize / 2) / extentOf(solid);
+  }
+
+  const out = [];
+  const tri = (a, b, c) => out.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  const corner = (cx, cy, j, z) => { const an = dirs[j].a + half; return [(cx + rad * Math.cos(an)) * sc, (cy + rad * Math.sin(an)) * sc, z]; };
+  const face = (cx, cy, z, upward) => { // fan-triangulated polygon
+    const v = []; for (let j = 0; j < m; j++) v.push(corner(cx, cy, j, z));
+    for (let j = 1; j < m - 1; j++) upward ? tri(v[0], v[j], v[j + 1]) : tri(v[0], v[j + 1], v[j]);
+  };
+  const wall = (cx, cy, j, z0, z1) => { // side of the polygon facing dirs[j], outward
+    const pj = (j + m - 1) % m, a = corner(cx, cy, pj, z0), b = corner(cx, cy, j, z0), c = corner(cx, cy, j, z1), d = corner(cx, cy, pj, z1);
+    tri(a, b, c); tri(a, c, d);
+  };
+
+  if (L.dim === 2) {
+    const base = P.stlThick, step = base / 4, H = new Float32Array(total);
+    for (const i of inside) if (solid[i]) {
+      const a = fr[i] ? age[i] / st : 1;
+      H[i] = step * (4 + Math.round(4 * P.stlRidge * Math.pow(1 - a, 1.5)));
+    }
+    for (const i of inside) {
+      if (!solid[i]) continue;
+      L.pos(i, tmp); const cx = tmp[0], cy = tmp[1], hi = H[i];
+      face(cx, cy, hi, true); face(cx, cy, 0, false);
+      for (let j = 0; j < m; j++) {
+        const nb = i + offs[dirs[j].k], hj = solid[nb] ? H[nb] : 0;
+        for (let s = Math.round(hj / step), top = Math.round(hi / step); s < top; s++) wall(cx, cy, j, s * step, (s + 1) * step);
+      }
+    }
+  } else {
+    let zmin = Infinity;
+    for (const i of inside) if (solid[i]) { L.pos(i, tmp); zmin = Math.min(zmin, tmp[2]); }
+    for (const i of inside) {
+      if (!solid[i]) continue;
+      L.pos(i, tmp); const cx = tmp[0], cy = tmp[1], z0 = (tmp[2] - zmin) * sc, z1 = z0 + sc;
+      for (const v of vk) if (!solid[i + offs[v.k]]) face(cx, cy, v.up ? z1 : z0, v.up);
+      for (let j = 0; j < m; j++) if (!solid[i + offs[dirs[j].k]]) wall(cx, cy, j, z0, z1);
+    }
+  }
+  return { tris: new Float32Array(out), grow, cell: sc };
+}
+
+function stlBinary(tris) {
+  const nt = tris.length / 9, buf = new ArrayBuffer(84 + 50 * nt), dv = new DataView(buf);
+  const head = 'Snowflake Lab crystal - units: mm';
+  for (let i = 0; i < head.length; i++) dv.setUint8(i, head.charCodeAt(i));
+  dv.setUint32(80, nt, true);
+  let o = 84;
+  for (let t = 0; t < tris.length; t += 9) {
+    const ux = tris[t + 3] - tris[t], uy = tris[t + 4] - tris[t + 1], uz = tris[t + 5] - tris[t + 2];
+    const wx = tris[t + 6] - tris[t], wy = tris[t + 7] - tris[t + 1], wz = tris[t + 8] - tris[t + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz) || 1;
+    dv.setFloat32(o, nx / l, true); dv.setFloat32(o + 4, ny / l, true); dv.setFloat32(o + 8, nz / l, true); o += 12;
+    for (let q = 0; q < 9; q++) { dv.setFloat32(o, tris[t + q], true); o += 4; }
+    o += 2; // attribute byte count = 0
+  }
+  return buf;
+}
+
+/* minimal one-file zip (deflated when the browser can, else stored) */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+async function zipOne(name, data) {
+  const raw = new Uint8Array(data), crc = crc32(raw);
+  let body = raw, method = 0;
+  if (typeof CompressionStream === 'function') {
+    try { body = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()); method = 8; }
+    catch (e) { body = raw; method = 0; }
+  }
+  const nm = new TextEncoder().encode(name);
+  const lh = new DataView(new ArrayBuffer(30)), ch = new DataView(new ArrayBuffer(46)), end = new DataView(new ArrayBuffer(22));
+  const fill = (dv, central) => {
+    let o = 0; const u32 = v => { dv.setUint32(o, v, true); o += 4; }, u16 = v => { dv.setUint16(o, v, true); o += 2; };
+    u32(central ? 0x02014b50 : 0x04034b50); if (central) u16(20); u16(20); u16(0); u16(method); u16(0); u16(0x21);
+    u32(crc); u32(body.length); u32(raw.length); u16(nm.length); u16(0);
+    if (central) { u16(0); u16(0); u16(0); u32(0); u32(0); }
+  };
+  fill(lh, false); fill(ch, true);
+  const cdOff = 30 + nm.length + body.length, cdLen = 46 + nm.length;
+  [[0x06054b50, 4], [0, 2], [0, 2], [1, 2], [1, 2], [cdLen, 4], [cdOff, 4], [0, 2]].reduce((o, [v, s]) => { s === 4 ? end.setUint32(o, v, true) : end.setUint16(o, v, true); return o + s; }, 0);
+  return new Blob([lh.buffer, nm, body, ch.buffer, nm, end.buffer]);
+}
+
+/* saving files: inside Claude use the downloads capability; elsewhere a normal download link */
+const inClaude = !!(window.claude && typeof window.claude.use === 'function');
+let dlNS;
+async function getDownloads() { if (!inClaude) return null; if (dlNS === undefined) dlNS = await window.claude.use('downloads').catch(() => null); return dlNS; }
+function plainDownload(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const DL_MSG = { declined: 'Download cancelled.', rate_limited: 'Another download is waiting for an answer. Try again in a moment.',
+  host_unavailable: 'This app cannot save files. Open the page in a browser or on a computer to download.' };
+
+function presetSlug() {
+  const p = PRESETS[$('preset').value];
+  return (p ? p.name : P.mode === 'ice9' ? 'ice-nine' : 'snowflake').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+async function exportSTL() {
+  const info = $('stlInfo'), btn = $('stlBtn');
+  if (P.mode === 'snow' && P.dim === 2 && P.lattice === 'kfold') {
+    info.textContent = 'The impossible k-fold flake is a stretched picture of a six-fold crystal, not a real one, so it cannot be exported. Choose another molecule geometry.';
+    return;
+  }
+  if (sim.frozen < 2) { info.textContent = 'Grow a crystal first.'; return; }
+  const wasRunning = running; running = false; btn.disabled = true; info.textContent = 'Building the mesh…';
+  await new Promise(r => setTimeout(r, 30));
+  try {
+    const mesh = buildMesh(), stl = stlBinary(mesh.tris), nt = mesh.tris.length / 9;
+    const name = presetSlug() + '.stl', mb = (stl.byteLength / 1048576).toFixed(1);
+    const desc = `${nt.toLocaleString()} triangles, ${mb} MB. Width ${P.stlSize} mm; one cell = ${mesh.cell.toFixed(2)} mm` +
+      (mesh.grow ? `; fine branches thickened by ${mesh.grow} cell${mesh.grow > 1 ? 's' : ''}.` : '.');
+    const dl = await getDownloads();
+    if (dl) {
+      info.textContent = 'Packing the STL into a zip…';
+      const zip = await zipOne(name, stl);
+      try { await dl.save({ filename: name.replace(/\.stl$/, '.zip'), data: zip }); info.textContent = 'Saved as a zip containing ' + name + ' (' + desc + ') Unzip it and open the STL in your slicer.'; }
+      catch (e) { info.textContent = DL_MSG[e && e.code] || 'Downloads are not available here. Open the page on GitHub Pages or a computer to download.'; }
+    } else {
+      plainDownload(new Blob([stl], { type: 'model/stl' }), name);
+      info.textContent = 'Downloaded ' + name + ': ' + desc;
+    }
+  } catch (e) { info.textContent = 'Export failed: ' + e.message; }
+  btn.disabled = false; running = wasRunning;
+}
+
 /* ------------------------------------------------------------------ HUD + weather chart */
 function updateHUD() {
   const C = sim.conditions(), L = sim.L;
@@ -895,6 +1081,7 @@ const fmt = {
   beta: v => v.toFixed(3), alpha: v => v.toFixed(2), gamma: v => P.gamma.toExponential(1), speed: v => v + ' steps/frame',
   kappa: v => v.toFixed(1), noise: v => Math.round(v * 100) + '%', amp: v => Math.round(v * 100) + '%',
   k: v => v, pref: v => Math.round(v * 100) + '%', temp: v => v.toFixed(1) + ' °C', ratio: v => '×' + Math.pow(10, v).toFixed(2),
+  stlSize: v => v + ' mm', stlThick: v => v.toFixed(1) + ' mm', stlRidge: v => '+' + Math.round(v * 100) + '%',
   res: v => v, sea: v => v.toFixed(1) + ' °C', latent: v => v + ' °C', cool: v => (v * 1000).toFixed(2),
 };
 
@@ -903,12 +1090,14 @@ function syncControls() {
   $('kappa').value = P.kappa; $('noise').value = P.noise; $('weather').value = P.weather; $('amp').value = P.amp;
   $('lattice').value = P.lattice; $('k').value = P.k; $('pref').value = P.pref;
   $('lattice3').value = P.lattice3; $('temp').value = P.temp; $('ratio').value = P.logRatio; $('autorot').checked = P.autorot;
+  $('stlSize').value = P.stlSize; $('stlThick').value = P.stlThick; $('stlRidge').value = P.stlRidge; $('stlThicken').value = P.stlThicken;
+  $('stlThickRow').hidden = $('stlRidgeRow').hidden = sim.L && sim.L.dim === 3;
   $('sea').value = P.sea; $('latent').value = P.latent; $('cool').value = P.cool;
   $('scheme').value = P.scheme; $('vapour').checked = P.vapour; $('res').value = P.dim === 2 ? P.R2 : P.R3;
   const res = $('res');
   if (P.dim === 2) { res.min = 40; res.max = 260; res.step = 2; } else { res.min = 12; res.max = 40; res.step = 1; }
   res.value = P.dim === 2 ? P.R2 : P.R3;
-  for (const id of ['beta', 'alpha', 'gamma', 'speed', 'kappa', 'noise', 'amp', 'k', 'pref', 'temp', 'ratio', 'res', 'sea', 'latent', 'cool'])
+  for (const id of ['beta', 'alpha', 'gamma', 'speed', 'kappa', 'noise', 'amp', 'k', 'pref', 'temp', 'ratio', 'res', 'sea', 'latent', 'cool', 'stlSize', 'stlThick', 'stlRidge'])
     $(id + 'V').textContent = fmt[id](+$(id).value);
   $('habit').textContent = habitName(P.logRatio);
   document.querySelectorAll('#dimSeg button').forEach(b => b.classList.toggle('on', +b.dataset.dim === P.dim));
@@ -985,9 +1174,19 @@ $('play').addEventListener('click', () => {
   updateHUD();
 });
 $('restart').addEventListener('click', () => { sim.reset(); running = true; });
-$('save').addEventListener('click', () => {
+$('save').addEventListener('click', async () => {
+  const dl = await getDownloads();
+  if (dl) {
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+    try { await dl.save({ filename: presetSlug() + '.png', data: blob }); return; } catch (e) { if (e && e.code === 'declined') return; }
+  } else if (!inClaude) { canvas.toBlob(b => plainDownload(b, presetSlug() + '.png'), 'image/png'); return; }
   $('shotImg').src = canvas.toDataURL('image/png'); $('shot').hidden = false;
 });
+$('stlBtn').addEventListener('click', exportSTL);
+bindRange('stlSize', v => P.stlSize = v);
+bindRange('stlThick', v => P.stlThick = v);
+bindRange('stlRidge', v => P.stlRidge = v);
+$('stlThicken').addEventListener('change', e => P.stlThicken = e.target.value);
 $('shotClose').addEventListener('click', () => $('shot').hidden = true);
 $('learnBtn').addEventListener('click', () => { $('learn').classList.add('open'); $('learn').setAttribute('aria-hidden', 'false'); });
 $('learnClose').addEventListener('click', () => { $('learn').classList.remove('open'); $('learn').setAttribute('aria-hidden', 'true'); });
@@ -1047,7 +1246,7 @@ function frame(t) {
   requestAnimationFrame(frame);
 }
 
-window.snowLab = { P, sim, view, applyPreset, render, rebuild, PRESETS, setRunning: r => running = r };
+window.snowLab = { P, sim, view, applyPreset, render, rebuild, PRESETS, buildMesh, stlBinary, zipOne, setRunning: r => running = r };
 applyPreset(0);
 requestAnimationFrame(frame);
 </script>
